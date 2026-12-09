@@ -1,0 +1,12 @@
+services:
+  xorloom:
+    build: .
+    ports:
+      - "14921:14911"
+    environment:
+      XORLOOM_DB: /data/xorloom.sqlite
+    volumes:
+      - xorloom_data:/data
+
+volumes:
+  xorloom_data:

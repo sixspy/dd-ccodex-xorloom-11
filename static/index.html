@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Xorloom 数控主轴黑匣</title>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <style>
+    :root { --bg:#0f1419; --card:#1a2332; --accent:#3dd6c3; --text:#e7eef7; --muted:#8aa0b6; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: "Segoe UI", "PingFang SC", sans-serif; background: var(--bg); color: var(--text); }
+    header { padding: 1rem 1.5rem; border-bottom: 1px solid #2a3545; display:flex; align-items:center; justify-content:space-between; }
+    header h1 { font-size:1.1rem; margin:0; font-weight:600; }
+  nav { display:flex; gap:.5rem; flex-wrap:wrap; }
+    nav button { background:#243044; color:var(--text); border:1px solid #334155; padding:.45rem .8rem; border-radius:6px; cursor:pointer; }
+    nav button.active { border-color: var(--accent); color: var(--accent); }
+    main { padding: 1.25rem 1.5rem; max-width: 1100px; margin: 0 auto; }
+    .card { background: var(--card); border-radius: 10px; padding: 1rem 1.2rem; margin-bottom: 1rem; border: 1px solid #2d3a4d; }
+    label { display:block; font-size:.85rem; color:var(--muted); margin-bottom:.35rem; }
+    input, textarea { width:100%; background:#111827; border:1px solid #374151; color:var(--text); padding:.55rem; border-radius:6px; }
+    textarea { min-height: 100px; font-family: ui-monospace, monospace; }
+    .row { display:grid; grid-template-columns: 1fr 1fr; gap:1rem; }
+    @media (max-width:800px) { .row { grid-template-columns: 1fr; } }
+    .btn { background: var(--accent); color:#042f2e; border:none; padding:.55rem 1rem; border-radius:6px; font-weight:600; cursor:pointer; }
+    .btn:disabled { opacity:.5; cursor:not-allowed; }
+    table { width:100%; border-collapse: collapse; font-size:.9rem; }
+    th, td { text-align:left; padding:.45rem .35rem; border-bottom: 1px solid #2d3a4d; }
+    .tag { display:inline-block; padding:.15rem .45rem; border-radius:4px; background:#243044; font-size:.75rem; }
+    .err { color:#f87171; font-size:.85rem; }
+    .ok { color:#4ade80; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>Xorloom · 定长梳状块 + 异或校验带</h1>
+    <nav v-if="token">
+      <button v-for="p in pages" :key="p.id" :class="{active: page===p.id}" @click="page=p.id">{{ p.label }}</button>
+    </nav>
+  </header>
+  <main>
+    <section v-if="!token" class="card">
+      <h2>登录</h2>
+      <p style="color:var(--muted);font-size:.9rem;">默认织工账号 loom01 / loom01</p>
+      <div class="row">
+        <div><label>账号</label><input v-model="loginForm.username" /></div>
+        <div><label>口令</label><input type="password" v-model="loginForm.password" /></div>
+      </div>
+      <p class="err" v-if="loginError">{{ loginError }}</p>
+      <button class="btn" style="margin-top:1rem" @click="doLogin">进入织机台</button>
+    </section>
+
+    <section v-if="token && page==='feed'" class="card">
+      <h2>梳状块投喂</h2>
+      <label>投喂标签</label>
+      <input v-model="feed.label" placeholder="例：班次要闻切块" />
+      <label style="margin-top:.8rem">十六进制 COMB 流</label>
+      <textarea v-model="feed.hex" placeholder="434F4D42..."></textarea>
+      <button class="btn" style="margin-top:.8rem" :disabled="loading" @click="submitFeed">投喂并解析</button>
+      <pre v-if="feedResult" style="margin-top:1rem;font-size:.8rem;overflow:auto;">{{ pretty(feedResult) }}</pre>
+    </section>
+
+    <section v-if="token && page==='trace'" class="card">
+      <h2>切削迹预览</h2>
+      <button class="btn" @click="loadTraces">刷新迹列表</button>
+      <table v-if="traces.length" style="margin-top:1rem">
+        <thead><tr><th>ID</th><th>主轴</th><th>齿数</th><th>预览</th><th>时间</th></tr></thead>
+        <tbody>
+          <tr v-for="t in traces" :key="t.id" @click="selectTrace(t)" style="cursor:pointer">
+            <td>{{ t.id }}</td>
+            <td>{{ t.spindle_id }}</td>
+            <td>{{ t.tooth_count }}</td>
+            <td :class="t.preview_ok ? 'ok' : 'err'">{{ t.preview_ok ? '通过' : '废' }}</td>
+            <td>{{ t.created_at }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <pre v-if="activeTrace" style="margin-top:1rem;font-size:.75rem;overflow:auto;max-height:320px;">{{ pretty(activeTrace) }}</pre>
+    </section>
+
+    <section v-if="token && page==='formal'" class="card">
+      <h2>正式切削册</h2>
+      <div class="row">
+        <div><label>迹 ID</label><input v-model.number="formal.trace_id" type="number" /></div>
+        <div><label>册号</label><input v-model="formal.book_no" /></div>
+      </div>
+      <button class="btn" style="margin-top:.8rem" @click="proposeFormal">提案入册（草稿）</button>
+      <table v-if="formals.length" style="margin-top:1rem">
+        <thead><tr><th>ID</th><th>册号</th><th>版本</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr v-for="f in formals" :key="f.id"><td>{{ f.id }}</td><td>{{ f.book_no }}</td><td>{{ f.version }}</td><td>{{ f.status }}</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section v-if="token && page==='scrap'" class="card">
+      <h2>废块匣</h2>
+      <button class="btn" @click="loadScrap">刷新</button>
+      <table v-if="scrap.length" style="margin-top:1rem">
+        <thead><tr><th>ID</th><th>原因</th><th>说明</th><th>时间</th></tr></thead>
+        <tbody>
+          <tr v-for="s in scrap" :key="s.id">
+            <td>{{ s.id }}</td>
+            <td><span class="tag">{{ s.reason_label || s.reason_code }}</span></td>
+            <td>{{ s.detail }}</td>
+            <td>{{ s.boxed_at }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section v-if="token && page==='heat'" class="card">
+      <h2>温升内存板</h2>
+      <button class="btn" @click="loadHeat">刷新采样</button>
+      <table v-if="heat.length" style="margin-top:1rem">
+        <thead><tr><th>织机</th><th>内存KB</th><th>阈</th><th>齐套绿</th><th>XOR摘要</th></tr></thead>
+        <tbody>
+          <tr v-for="h in heat" :key="h.id">
+            <td>{{ h.loom_id }}</td>
+            <td>{{ h.mem_kb }}</td>
+            <td>{{ h.threshold_kb }}</td>
+            <td :class="h.kit_green ? 'ok' : 'err'">{{ h.kit_green ? '绿' : '红' }}</td>
+            <td style="font-family:monospace;font-size:.75rem">{{ h.xor_digest_hex.slice(0,24) }}…</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</div>
+<script>
+const { createApp } = Vue;
+createApp({
+  data() {
+    return {
+      token: localStorage.getItem('xorloom_token') || '',
+      page: 'feed',
+      pages: [
+        { id:'feed', label:'梳状块投喂' },
+        { id:'trace', label:'切削迹预览' },
+        { id:'formal', label:'正式切削册' },
+        { id:'scrap', label:'废块匣' },
+        { id:'heat', label:'温升内存板' },
+      ],
+      loginForm: { username: 'loom01', password: 'loom01' },
+      loginError: '',
+      feed: { label: '', hex: '' },
+      feedResult: null,
+      traces: [],
+      activeTrace: null,
+      formals: [],
+      formal: { trace_id: 1, book_no: 'FC-001', version: 2 },
+      scrap: [],
+      heat: [],
+      loading: false,
+      helpNotes: '工艺贴士0: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士1: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士2: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士3: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士4: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士5: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士6: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士7: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士8: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士9: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士10: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士11: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士12: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士13: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士14: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士15: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士16: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士17: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士18: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士19: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士20: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士21: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士22: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士23: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士24: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士25: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士26: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士27: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士28: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士29: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士30: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士31: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士32: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士33: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士34: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士35: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士36: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士37: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士38: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士39: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士40: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士41: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士42: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士43: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士44: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士45: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士46: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士47: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士48: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士49: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士50: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士51: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士52: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士53: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士54: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士55: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士56: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士57: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士58: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士59: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士60: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士61: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士62: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士63: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士64: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士65: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士66: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士67: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士68: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士69: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士70: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士71: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士72: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士73: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士74: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士75: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士76: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士77: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士78: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士79: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士80: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士81: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士82: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士83: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士84: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士85: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士86: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士87: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士88: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士89: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士90: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士91: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士92: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士93: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士94: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士95: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士96: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士97: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士98: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士99: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士100: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士101: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士102: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士103: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士104: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士105: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士106: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士107: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士108: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士109: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士110: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士111: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士112: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士113: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士114: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士115: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士116: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士117: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士118: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。\\n工艺贴士119: 定长梳状块禁止混入 SLIP/COBS 填充符；异或校验带只驻留在每条记录末字节。'
+    };
+  },
+  mounted() {
+    if (this.token) this.refreshAll();
+  },
+  methods: {
+    pretty(o) { return JSON.stringify(o, null, 2); },
+    headers() { return { 'X-Xorloom-Token': this.token, 'Content-Type': 'application/json' }; },
+    async doLogin() {
+      this.loginError = '';
+      const r = await fetch('/api/auth/login', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(this.loginForm) });
+      if (!r.ok) { this.loginError = '登录失败'; return; }
+      const j = await r.json();
+      this.token = j.token;
+      localStorage.setItem('xorloom_token', this.token);
+      this.refreshAll();
+    },
+    async submitFeed() {
+      this.loading = true;
+      const r = await fetch('/api/loom/feed', { method:'POST', headers: this.headers(), body: JSON.stringify({ label: this.feed.label || '未命名', raw_hex: this.feed.hex }) });
+      this.feedResult = await r.json();
+      this.loading = false;
+      await this.loadTraces();
+    },
+    async loadTraces() {
+      const r = await fetch('/api/spindle/traces', { headers: this.headers() });
+      this.traces = await r.json();
+    },
+    selectTrace(t) { this.activeTrace = t; },
+    async proposeFormal() {
+      await fetch('/api/spindle/formal/propose', { method:'POST', headers: this.headers(), body: JSON.stringify(this.formal) });
+      await this.loadFormals();
+    },
+    async loadFormals() {
+      const r = await fetch('/api/spindle/formal', { headers: this.headers() });
+      this.formals = await r.json();
+    },
+    async loadScrap() {
+      const r = await fetch('/api/scrap/box', { headers: this.headers() });
+      this.scrap = await r.json();
+    },
+    async loadHeat() {
+      const r = await fetch('/api/heat/board', { headers: this.headers() });
+      this.heat = await r.json();
+    },
+    async refreshAll() {
+      await Promise.all([this.loadTraces(), this.loadFormals(), this.loadScrap(), this.loadHeat()]);
+    }
+  }
+}).mount('#app');
+</script>
+</body>
+</html>

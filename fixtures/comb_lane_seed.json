@@ -1,0 +1,5 @@
+{
+  "description": "数控主轴黑匣定长梳状块样例",
+  "block_width": 48,
+  "spindle_id": 9011
+}
