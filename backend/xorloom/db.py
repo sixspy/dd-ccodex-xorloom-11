@@ -112,6 +112,24 @@ CREATE TABLE IF NOT EXISTS cut_runs (
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS padding_lie_cases (
+    id INTEGER PRIMARY KEY,
+    source_key TEXT UNIQUE NOT NULL,
+    shift_id TEXT,
+    block_id TEXT,
+    feed_id INTEGER,
+    trace_id INTEGER,
+    verdict_json TEXT NOT NULL,
+    pad_len INTEGER NOT NULL DEFAULT 0,
+    cursor_before INTEGER,
+    cursor_after INTEGER,
+    declared_len INTEGER,
+    loom_id INTEGER,
+    deduplicated INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'adjudicated',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 

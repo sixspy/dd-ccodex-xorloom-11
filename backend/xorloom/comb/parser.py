@@ -14,6 +14,7 @@ from xorloom.comb.constants import (
 )
 from xorloom.comb.width import WidthCursor, read_block_width_be, validate_block_width
 from xorloom.comb.xor_lane import diagnose_xor_lane, verify_record_parity
+from xorloom.comb.padding_lie import slot_has_padding_lie
 
 
 @dataclass(slots=True)
@@ -114,6 +115,9 @@ def parse_comb_buffer(buf: bytes, endian: str = "big") -> ParseOutcome:
             out.scrap_reasons.append("tooth_overlap")
         seen_teeth.add(tooth.tooth_no)
         if tooth.payload_decl_len > len(tooth.payload):
+            out.scrap_reasons.append("padding_lie")
+        elif slot_has_padding_lie(chunk, header.block_width):
+            # 申报长度把定宽槽内的对齐填充（NUL 对齐区 / PAD 标记段）吞成有效切削。
             out.scrap_reasons.append("padding_lie")
         out.teeth.append(tooth)
         cursor.advance_one_record()

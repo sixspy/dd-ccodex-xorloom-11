@@ -46,11 +46,22 @@ def me(user=Depends(require_user)) -> dict[str, Any]:
 class FeedBody(BaseModel):
     label: str = Field(min_length=1)
     raw_hex: str = Field(min_length=2)
+    loom_id: int | None = None
+    buffer_token: str | None = None
+    shift_id: str | None = None
+    block_id: str | None = None
 
 
 @router.post("/api/loom/feed")
 def loom_feed(body: FeedBody, user=Depends(require_user)) -> dict[str, Any]:
-    return feed_service.ingest_hex_label(body.label, body.raw_hex)
+    return feed_service.ingest_hex_label(
+        body.label,
+        body.raw_hex,
+        loom_id=body.loom_id,
+        buffer_token=body.buffer_token,
+        shift_id=body.shift_id,
+        block_id=body.block_id,
+    )
 
 
 @router.get("/api/loom/feeds")
@@ -113,6 +124,32 @@ class HeatSampleBody(BaseModel):
 def heat_sample(body: HeatSampleBody, user=Depends(require_user)) -> dict[str, Any]:
     chunks = [bytes.fromhex(h) for h in body.chunk_hex if h]
     return thermal_service.sample_memory(body.loom_id, body.mem_kb, body.threshold_kb, chunks)
+
+
+class ParseStormBody(BaseModel):
+    rounds: int = Field(default=24, ge=1, le=500)
+    lie_records: int = Field(default=2000, ge=0, le=20000)
+    clean_records: int = Field(default=32, ge=0, le=5000)
+    persist: bool = True
+    threshold_kb: int = Field(default=512 * 1024, ge=1)
+
+
+@router.post("/api/heat/parse-storm")
+def heat_parse_storm(body: ParseStormBody, user=Depends(require_user)) -> dict[str, Any]:
+    """xorloom-11 第二目标：填充风暴下解析性能稳定、内存不随谎称填充上涨。"""
+    from xorloom.heatperf.parse_storm import run_storm
+
+    report = run_storm(
+        rounds=body.rounds,
+        lie_records=body.lie_records,
+        clean_records=body.clean_records,
+    )
+    if body.persist:
+        mem_kb = int(report["rss_peak_kb"] or report["tracemalloc_peak_kb"] or 0)
+        sample = thermal_service.sample_memory(11, mem_kb, body.threshold_kb, [])
+        report["thermal_sample_id"] = sample["id"]
+        report["kit_green"] = bool(report["stable"] and mem_kb <= body.threshold_kb)
+    return report
 
 
 @router.get("/api/versions")
